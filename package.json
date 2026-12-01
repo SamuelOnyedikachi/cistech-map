@@ -6,9 +6,16 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "tunnel": "echo 'Run: cloudflared tunnel --url http://localhost:3847 --hostname map.collab.name.ng'"
+    "tunnel": "echo 'Run: cloudflared tunnel --url http://localhost:3847 --hostname map.collab.name.ng'",
+    "test": "node --test test/*.test.js"
   },
-  "keywords": ["map", "maplibre", "api", "openstreetmap", "nigeria"],
+  "keywords": [
+    "map",
+    "maplibre",
+    "api",
+    "openstreetmap",
+    "nigeria"
+  ],
   "author": "Mahp Team",
   "license": "MIT",
   "dependencies": {

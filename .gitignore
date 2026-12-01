@@ -9,5 +9,6 @@ Thumbs.db
 data/share-buckets/*
 !data/share-buckets/.gitkeep
 
-# Optional: uncomment the next line later if you put real production keys in the file
-# data/api-keys.json
+# API keys live on the data volume only (stored hashed). Never commit them.
+data/api-keys.json
+!.env.example

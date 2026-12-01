@@ -1,9 +1,12 @@
 {
   "port": 3847,
-  "devPath": "xS7HLfWyqixtFW8AUlK4kobSdNmhi6",
+  "devPath": "set-DEV_PATH-in-env",
   "appName": "CISTECH Map",
   "domain": "maps.collab.name.ng",
-  "defaultCenter": [7.4896, 5.5263],
+  "defaultCenter": [
+    7.4896,
+    5.5263
+  ],
   "defaultZoom": 13,
   "mapTitle": "CISTECH Map",
   "supportEmail": "admin@collab.name.ng",

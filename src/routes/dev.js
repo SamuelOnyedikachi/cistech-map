@@ -49,12 +49,10 @@ const {
   normalizeFeatures
 } = require('../lib/featureCatalog');
 
-function keysPath() {
-  return path.join(__dirname, '../../data/api-keys.json');
-}
+const { saveKeys, newKeyMaterial } = require('../lib/apiKeys');
 
 function writeKeys(data) {
-  fs.writeFileSync(keysPath(), JSON.stringify(data, null, 2));
+  saveKeys(data);
 }
 
 // Feature catalog for UI (now includes tier presets)
@@ -80,7 +78,8 @@ router.get('/api/keys', (req, res) => {
       features,
       permissions: features, // backward compat
       tier: k.tier || detectTier(features),
-      keyPreview: k.key.slice(0, 12) + '...' + k.key.slice(-6),
+      keyHash: undefined,
+      keyPreview: k.keyPreview || '(hidden)',
       featureCount: features.length
     };
   });
@@ -96,6 +95,8 @@ router.get('/api/keys/:id', (req, res) => {
   res.json({
     key: {
       ...k,
+      keyHash: undefined,
+      key: null, // stored hashed; the plaintext is only shown when created or rotated
       features,
       permissions: features,
       tier: k.tier || detectTier(features)
@@ -127,9 +128,11 @@ router.post('/api/keys', (req, res) => {
 
     const data = req.app.locals.reloadKeys();
     const { features, tier } = resolveFeaturesAndTier(req.body, DEFAULT_FEATURES);
+    const material = newKeyMaterial();
     const newKey = {
       id: uuidv4().slice(0, 8),
-      key: 'mahp_live_' + uuidv4().replace(/-/g, '').slice(0, 24),
+      keyHash: material.keyHash,
+      keyPreview: material.keyPreview,
       name: String(name).slice(0, 120),
       createdAt: new Date().toISOString(),
       active: active !== false,
@@ -142,7 +145,8 @@ router.post('/api/keys', (req, res) => {
     };
     data.keys.push(newKey);
     writeKeys(data);
-    res.json({ success: true, key: newKey });
+    // Plaintext is returned exactly once. Only the hash is stored.
+    res.json({ success: true, key: { ...newKey, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.' });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -174,7 +178,24 @@ router.patch('/api/keys/:id', (req, res) => {
     }
 
     writeKeys(data);
-    res.json({ success: true, key: data.keys[idx] });
+    res.json({ success: true, key: { ...data.keys[idx], keyHash: undefined } });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Rotate: issue a new secret for an existing key id (same features); the old secret stops working.
+router.post('/api/keys/:id/rotate', (req, res) => {
+  try {
+    const data = req.app.locals.reloadKeys();
+    const k = data.keys.find(x => x.id === req.params.id);
+    if (!k) return res.status(404).json({ error: 'Key not found' });
+    const material = newKeyMaterial();
+    k.keyHash = material.keyHash;
+    k.keyPreview = material.keyPreview;
+    k.rotatedAt = new Date().toISOString();
+    writeKeys(data);
+    res.json({ success: true, key: { ...k, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.' });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

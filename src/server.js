@@ -15,19 +15,41 @@ const devRoutes = require('./routes/dev');
 const monitorRoutes = require('./routes/monitor');
 const { attachWebSocketServer } = require('./lib/wsServer');
 
+const { requireAdmin } = require('./lib/adminAuth');
+const { loadKeys } = require('./lib/apiKeys');
+
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || appConfig.port;
+
+// Secret dev-console path comes from the environment; config/app.json only holds a placeholder.
+const DEV_PATH = String(process.env.DEV_PATH || appConfig.devPath || 'dev').replace(/^\/+|\/+$/g, '');
+appConfig.devPath = DEV_PATH;
+if (!process.env.DEV_PATH) console.warn('[security] DEV_PATH not set; using the path from config/app.json. Set DEV_PATH in the environment.');
+if (!process.env.ADMIN_PASSWORD && !process.env.ADMIN_TOKEN && process.env.ADMIN_AUTH_DISABLED !== 'true') {
+  console.warn('[security] ADMIN_PASSWORD not set: dev console, /monitor and submission review are disabled.');
+}
+// Behind Coolify/Traefik or Cloudflare Tunnel: trust the first proxy so rate limits see real client IPs.
+app.set('trust proxy', process.env.TRUST_PROXY != null ? (isNaN(+process.env.TRUST_PROXY) ? process.env.TRUST_PROXY : +process.env.TRUST_PROXY) : 1);
 
 // Middleware
 app.use(helmet({
   contentSecurityPolicy: false, // Allow MapLibre and CDN scripts
   crossOriginEmbedderPolicy: false
 }));
-app.use(cors());
-app.use(morgan('dev'));
+// Public API: CORS open, but each key's allowedOrigins is enforced in validateApiKey.
+// Admin areas get no CORS headers.
+const apiCors = cors();
+// Access log without secrets: hides the dev-console path and API keys passed in query strings.
+morgan.token('safe-url', (req) => String(req.originalUrl || req.url)
+  .split('/' + DEV_PATH).join('/<dev>')
+  .replace(/([?&](?:api_key|key)=)[^&]*/gi, '$1***'));
+app.use(morgan(':method :safe-url :status :response-time ms - :res[content-length]'));
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
+
+// Admin pages are also reachable as static files; protect them too.
+app.use(['/dev.html', '/monitor.html', '/submissions.html'], requireAdmin);
 
 // Serve static files
 app.use(express.static(path.join(__dirname, '../public')));
@@ -47,14 +69,8 @@ app.locals.reloadStyle = () => {
   }
 };
 
-app.locals.reloadKeys = () => {
-  try {
-    delete require.cache[require.resolve('../data/api-keys.json')];
-    return require('../data/api-keys.json');
-  } catch (e) {
-    return { keys: [] };
-  }
-};
+app.locals.reloadKeys = () => loadKeys();
+loadKeys(); // migrates any plaintext keys to hashes at startup
 
 // Routes
 // Lightweight request tracking for monitor
@@ -75,9 +91,9 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/api', apiRoutes);
-app.use(`/${appConfig.devPath}`, devRoutes);
-app.use('/monitor', monitorRoutes);
+app.use('/api', apiCors, apiRoutes);
+app.use(`/${DEV_PATH}`, requireAdmin, devRoutes);
+app.use('/monitor', requireAdmin, monitorRoutes);
 
 // Main map page
 app.get('/', (req, res) => {
@@ -115,7 +131,7 @@ app.get('/embed', (req, res) => {
 });
 
 // Admin submissions review page
-app.get('/submissions', (req, res) => {
+app.get('/submissions', requireAdmin, (req, res) => {
   res.sendFile(path.join(__dirname, '../public/submissions.html'));
 });
 
@@ -136,8 +152,8 @@ server.listen(PORT, () => {
   console.log(`\n🗺️  Mahp Map Service running`);
   console.log(`   Local:    http://localhost:${PORT}`);
   console.log(`   Map:      http://localhost:${PORT}/`);
-  console.log(`   Dev:      http://localhost:${PORT}/${appConfig.devPath}`);
-  console.log(`   Monitor:  http://localhost:${PORT}/monitor`);
+  console.log(`   Dev:      http://localhost:${PORT}/<DEV_PATH>  (admin login)`);
+  console.log(`   Monitor:  http://localhost:${PORT}/monitor  (admin login)`);
   console.log(`   Embed:    http://localhost:${PORT}/embed`);
   console.log(`   WS:       ws://localhost:${PORT}/ws/share-screen`);
   console.log(`\n   Cloudflare Tunnel target: map.collab.name.ng → localhost:${PORT}\n`);

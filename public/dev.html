@@ -394,6 +394,7 @@
             <div class="key-value-row">
               <code id="key-edit-value" class="key-value">— auto-generated on save —</code>
               <button type="button" class="btn btn-sm btn-outline" id="key-copy-btn" onclick="copyKeyValue()" style="display:none"><i class="fa-solid fa-copy"></i></button>
+              <button type="button" class="btn btn-sm btn-outline" id="key-rotate-btn" onclick="rotateKeyFromEditor()" style="display:none" title="Issue a new secret; the old one stops working"><i class="fa-solid fa-rotate"></i> Rotate</button>
             </div>
             <label style="margin-top:18px">Plan tier</label>
             <p class="muted-sm" style="margin-bottom:10px">Enterprise = every feature (current full app). Free/Pro are smaller presets. Pick a tier to auto-fill features below, or choose Custom and hand-pick per key.</p>
@@ -729,6 +730,7 @@ curl -H "X-API-Key: YOUR_KEY" \
               id: k.id,
               name: k.name,
               key: k.key,
+              keyPreview: k.keyPreview,
               tier: k.tier || 'custom',
               features: new Set(k.features || []),
               rateLimit: k.rateLimit || 1000,
@@ -755,13 +757,18 @@ curl -H "X-API-Key: YOUR_KEY" \
       document.getElementById('key-edit-name').value = editorState.name || '';
       const val = document.getElementById('key-edit-value');
       const copyBtn = document.getElementById('key-copy-btn');
+      const rotBtn = document.getElementById('key-rotate-btn');
       if (editorState.key) {
         val.textContent = editorState.key;
         copyBtn.style.display = 'inline-flex';
+      } else if (editorState.id) {
+        val.textContent = (editorState.keyPreview || '') + '  (stored hashed; rotate to get a new secret)';
+        copyBtn.style.display = 'none';
       } else {
         val.textContent = '— auto-generated on save —';
         copyBtn.style.display = 'none';
       }
+      if (rotBtn) rotBtn.style.display = editorState.id ? 'inline-flex' : 'none';
       document.getElementById('key-edit-rate').value = editorState.rateLimit || 1000;
       document.getElementById('key-edit-active').checked = !!editorState.active;
       const delBtn = document.getElementById('key-delete-btn');
@@ -921,9 +928,22 @@ curl -H "X-API-Key: YOUR_KEY" \
       toast(active ? 'Key enabled' : 'Key disabled');
     }
 
+    async function rotateKeyFromEditor() {
+      if (!editorState.id) return;
+      if (!confirm('Issue a new secret for this key? Clients using the old one will stop working.')) return;
+      const res = await fetch(DEV_BASE + '/api/keys/' + editorState.id + '/rotate', { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) { toast(data.error || 'Rotate failed'); return; }
+      editorState.key = data.key.key;
+      document.getElementById('key-edit-value').textContent = data.key.key;
+      document.getElementById('key-copy-btn').style.display = 'inline-flex';
+      toast('New key issued. Copy it now');
+      loadKeys();
+    }
+
     function copyKeyValue() {
       const k = editorState.key || document.getElementById('key-edit-value').textContent;
-      if (!k || k.indexOf('auto-generated') >= 0) return;
+      if (!k || k.indexOf('auto-generated') >= 0 || k.indexOf('stored hashed') >= 0) return;
       navigator.clipboard.writeText(k).then(() => toast('Copied'));
     }
 

@@ -598,7 +598,8 @@ router.get('/landmarks/nearest', validateApiKey, requireKeyFeature(['nearest_lan
   });
 });
 
-// Real route via public OSRM (fallback to straight line if OSRM unreachable)
+// Driving route via OSRM (OSRM_URL; falls back to a straight line if OSRM is unreachable)
+const routing = require('../lib/routing');
 router.get('/route', validateApiKey, requireKeyFeature(['route', 'api_route']), async (req, res) => {
   const { from_lat, from_lon, to_lat, to_lon } = req.query;
   if (!from_lat || !from_lon || !to_lat || !to_lon) {
@@ -610,29 +611,64 @@ router.get('/route', validateApiKey, requireKeyFeature(['route', 'api_route']), 
     geometry: { type: 'LineString', coordinates: [[aLon, aLat], [bLon, bLat]] },
     properties: { distance_km: null, duration_min: null, note: 'Straight-line fallback' }
   };
-  try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${aLon},${aLat};${bLon},${bLat}?overview=full&geometries=geojson`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const resp = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mahp-Maps/1.0' } });
-    clearTimeout(timer);
-    if (!resp.ok) return res.json(straight);
-    const data = await resp.json();
-    const route = data.routes && data.routes[0];
-    if (!route || !route.geometry) return res.json(straight);
-    const distance_km = Math.round((route.distance / 1000) * 100) / 100;
-    const duration_min = Math.round((route.duration / 60) * 10) / 10;
-    res.json({
-      type: 'Feature',
-      geometry: route.geometry,
-      coordinates: route.geometry.coordinates,
-      properties: { distance_km, duration_min, note: 'OSRM driving route' },
-      distance_km,
-      duration_min
-    });
-  } catch (e) {
-    res.json(straight);
+  const r = await routing.route([aLon, aLat], [bLon, bLat]);
+  if (!r) return res.json(straight);
+  res.json({
+    type: 'Feature',
+    geometry: r.geometry,
+    coordinates: r.geometry.coordinates,
+    properties: { distance_km: r.distance_km, duration_min: r.duration_min, note: 'OSRM driving route' },
+    distance_km: r.distance_km,
+    duration_min: r.duration_min
+  });
+});
+
+function validPoint(p) {
+  return p && Number.isFinite(+p.lat) && Number.isFinite(+p.lon) && Math.abs(+p.lat) <= 90 && Math.abs(+p.lon) <= 180;
+}
+
+// Snap a GPS trace to the road network (OSRM map matching). Body: { points: [{lat, lon, ts?, accuracy?}] }, 2–100 points.
+router.post('/snap', validateApiKey, requireKeyFeature(['route', 'api_route', 'api_snap']), async (req, res) => {
+  const points = (req.body && req.body.points) || [];
+  if (!Array.isArray(points) || points.length < 2 || points.length > 100 || !points.every(validPoint)) {
+    return res.status(400).json({ error: 'points: 2 to 100 items of {lat, lon, ts?, accuracy?}' });
   }
+  const m = await routing.snap(points);
+  if (!m) return res.json({ snapped: false, reason: 'Routing engine unavailable or no match', points: points.map(p => ({ lat: +p.lat, lon: +p.lon, snapped: false })) });
+  res.json({ snapped: true, ...m });
+});
+
+// Route deviation. Body: { route: [[lon,lat],...] | {from:{lat,lon}, to:{lat,lon}}, points: [{lat,lon}] (or point), bufferM?: 1000, snap?: false }
+router.post('/deviation', validateApiKey, requireKeyFeature(['route', 'api_route', 'api_deviation']), async (req, res) => {
+  const b = req.body || {};
+  const bufferM = Math.min(20000, Math.max(50, Number(b.bufferM) || 1000));
+  let pts = Array.isArray(b.points) ? b.points : (b.point ? [b.point] : []);
+  if (!pts.length || pts.length > 500 || !pts.every(validPoint)) return res.status(400).json({ error: 'points: 1 to 500 items of {lat, lon}' });
+  let line = null, routeSource = 'given';
+  if (Array.isArray(b.route) && b.route.length >= 2 && b.route.every(c => Array.isArray(c) && c.length >= 2)) line = b.route.map(c => [+c[0], +c[1]]);
+  else if (b.route && validPoint(b.route.from) && validPoint(b.route.to)) {
+    const r = await routing.route([+b.route.from.lon, +b.route.from.lat], [+b.route.to.lon, +b.route.to.lat]);
+    if (r) { line = r.geometry.coordinates; routeSource = 'osrm'; }
+    else { line = [[+b.route.from.lon, +b.route.from.lat], [+b.route.to.lon, +b.route.to.lat]]; routeSource = 'straight-line'; }
+  }
+  if (!line) return res.status(400).json({ error: 'route: LineString coordinates [[lon,lat],...] or {from:{lat,lon}, to:{lat,lon}}' });
+  let snapped = false;
+  if (b.snap && pts.length >= 2 && pts.length <= 100) {
+    const m = await routing.snap(pts);
+    if (m) { pts = m.points.map(p => p.snapped ? { lat: p.snappedLat, lon: p.snappedLon } : p); snapped = true; }
+  }
+  const results = pts.map(p => {
+    const d = routing.distanceToLine([+p.lon, +p.lat], line);
+    return { lat: +p.lat, lon: +p.lon, distanceM: d.distanceM, offRoute: d.distanceM > bufferM, progress: d.progress, nearest: d.nearest };
+  });
+  const last = results[results.length - 1];
+  res.json({
+    bufferM, routeSource, snapped,
+    offRoute: last.offRoute,
+    maxDistanceM: Math.max(...results.map(r => r.distanceM)),
+    progress: last.progress,
+    points: results
+  });
 });
 
 // ---------- User submissions (missing place / business / map edit) ----------
@@ -690,7 +726,8 @@ router.post('/submissions', validateApiKey, (req, res, next) => {
 });
 
 // List submissions (optional filter by userId or status)
-router.get('/submissions', (req, res) => {
+const { requireAdmin } = require('../lib/adminAuth');
+router.get('/submissions', requireAdmin, (req, res) => {
   let list = readSubmissions();
   if (req.query.userId) list = list.filter(s => s.userId === req.query.userId);
   if (req.query.status) list = list.filter(s => s.status === req.query.status);
@@ -698,7 +735,7 @@ router.get('/submissions', (req, res) => {
 });
 
 // Admin: approve / reject
-router.patch('/submissions/:id', (req, res) => {
+router.patch('/submissions/:id', requireAdmin, (req, res) => {
   const list = readSubmissions();
   const idx = list.findIndex(s => s.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Not found' });
@@ -817,7 +854,9 @@ router.get('/docs', (req, res) => {
       'GET /api/maplibre-style': 'Full MapLibre style JSON',
       'GET /api/search?q=...': 'Search places (requires key)',
       'GET /api/distance?lat1=&lon1=&lat2=&lon2=': 'Haversine distance (requires key)',
-      'GET /api/route?from_lat=&from_lon=&to_lat=&to_lon=': 'Simple route (requires key)',
+      'GET /api/route?from_lat=&from_lon=&to_lat=&to_lon=': 'Driving route via OSRM_URL (requires key)',
+      'POST /api/snap': 'Snap a GPS trace to roads: {points:[{lat,lon,ts?,accuracy?}]} (requires key with route/api_route)',
+      'POST /api/deviation': 'Distance from a route and off-route flag: {route, points, bufferM?, snap?} (requires key with route/api_route)',
       'POST /api/submissions': 'Submit missing place / business / edit',
       'GET /api/submissions': 'List submissions',
       'PATCH /api/submissions/:id': 'Approve or reject submission',

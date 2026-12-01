@@ -43,9 +43,24 @@ cloudflared tunnel run --url http://localhost:3847 mahp-map
 
 ---
 
-## Changing the secret Dev path
+## Security configuration (required)
 
-Edit `config/app.json` → `devPath`, **or** use the Dev console → App Config, then **restart** the server.
+Set these in the environment (Coolify → Environment Variables). See `.env.example`.
+
+| Variable | Purpose |
+|---|---|
+| `DEV_PATH` | Secret path of the developer console. Replaces `devPath` in `config/app.json`, which now holds only a placeholder. |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | HTTP Basic login for the dev console, `/monitor` and submission review. **Without `ADMIN_PASSWORD` these areas are disabled (503).** |
+| `ADMIN_TOKEN` | Optional `Authorization: Bearer` token for scripts. |
+| `API_KEY_PEPPER` | Optional secret mixed into key hashes. Set once before first start. |
+| `RATE_LIMIT_WINDOW_SEC` | Window for each key's `rateLimit` (default 60 s, counted per key per client IP). |
+| `TRUST_PROXY` | Proxy hops to trust for client IPs (default 1). |
+| `OSRM_URL` | Routing engine for `/api/route`, `/api/snap`, `/api/deviation`. |
+
+- API keys are stored **hashed** in `data/api-keys.json` on the data volume. Plaintext keys in an existing file are migrated automatically on first start. A new or rotated key is shown once in the dev console.
+- `data/api-keys.json` is no longer tracked in git. A fresh install creates it with only the public demo key, on the free tier.
+- Each key's `allowedOrigins` is enforced for browser requests (`Origin`/`Referer`). Entries can be `https://host`, `host` or `*.domain`. Requests with no Origin are server-to-server and are allowed, unless the key has `"strictOrigins": true`.
+- **Rotate every key that was ever committed to git**, and change the old dev path. Both were in the repository history.
 
 ---
 
