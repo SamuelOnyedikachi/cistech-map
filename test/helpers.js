@@ -4,10 +4,11 @@ const os = require('os');
 const path = require('path');
 
 /** Starts the server on a random port with a temp keys file. Never touches data/api-keys.json. */
-async function startServer(env = {}) {
+async function startServer(env = {}, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmap-'));
-  const keysPath = path.join(dir, 'api-keys.json');
-  fs.writeFileSync(keysPath, JSON.stringify({ keys: [
+  const keysPath = opts.keysPath || path.join(dir, 'api-keys.json');
+  if (opts.setup) opts.setup(dir);
+  if (!opts.fresh) fs.writeFileSync(keysPath, JSON.stringify({ keys: [
     { id: 'legacy', key: 'mahp_live_legacy_plaintext_key_1', name: 'Legacy plaintext', active: true, tier: 'enterprise', features: ['all'], rateLimit: 1000, usage: 0, allowedOrigins: ['*'] },
     { id: 'limited', key: 'mahp_live_limited_key_2', name: 'Limited', active: true, tier: 'custom', features: ['map', 'api_style', 'route', 'api_route'], rateLimit: 3, usage: 0, allowedOrigins: ['https://sc.beuden.com.ng', '*.example.ng'] }
   ] }, null, 2));
@@ -25,7 +26,7 @@ async function startServer(env = {}) {
     try { const r = await fetch(base + '/health'); if (r.ok) break; } catch (_) {}
     await new Promise(r => setTimeout(r, 100));
   }
-  return { base, keysPath, stop: () => child.kill(), logs: () => out };
+  return { base, keysPath, dir, stop: () => child.kill(), logs: () => out };
 }
 
 const basic = (u, p) => 'Basic ' + Buffer.from(`${u}:${p}`).toString('base64');

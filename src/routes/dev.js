@@ -49,10 +49,12 @@ const {
   normalizeFeatures
 } = require('../lib/featureCatalog');
 
-const { saveKeys, newKeyMaterial } = require('../lib/apiKeys');
+const { saveKeys, newKeyMaterial, storageStatus } = require('../lib/apiKeys');
 
+/** Saves keys; returns a warning string when they could only be kept in memory. */
 function writeKeys(data) {
-  saveKeys(data);
+  const r = saveKeys(data);
+  return r.persisted ? undefined : 'Saved in memory only: the keys file could not be written (' + r.error + '). It will be lost on restart.';
 }
 
 // Feature catalog for UI (now includes tier presets)
@@ -83,7 +85,7 @@ router.get('/api/keys', (req, res) => {
       featureCount: features.length
     };
   });
-  res.json({ keys: safe, catalog: FEATURE_GROUPS, defaults: DEFAULT_FEATURES, tiers: TIER_ORDER });
+  res.json({ keys: safe, catalog: FEATURE_GROUPS, defaults: DEFAULT_FEATURES, tiers: TIER_ORDER, storage: storageStatus() });
 });
 
 // Single key (full, for edit)
@@ -144,9 +146,9 @@ router.post('/api/keys', (req, res) => {
       allowedOrigins: Array.isArray(allowedOrigins) ? allowedOrigins : ['*']
     };
     data.keys.push(newKey);
-    writeKeys(data);
+    const warning = writeKeys(data);
     // Plaintext is returned exactly once. Only the hash is stored.
-    res.json({ success: true, key: { ...newKey, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.' });
+    res.json({ success: true, key: { ...newKey, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.', warning });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -177,8 +179,8 @@ router.patch('/api/keys/:id', (req, res) => {
       data.keys[idx].allowedOrigins = req.body.allowedOrigins;
     }
 
-    writeKeys(data);
-    res.json({ success: true, key: { ...data.keys[idx], keyHash: undefined } });
+    const warning = writeKeys(data);
+    res.json({ success: true, key: { ...data.keys[idx], keyHash: undefined }, warning });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -194,8 +196,8 @@ router.post('/api/keys/:id/rotate', (req, res) => {
     k.keyHash = material.keyHash;
     k.keyPreview = material.keyPreview;
     k.rotatedAt = new Date().toISOString();
-    writeKeys(data);
-    res.json({ success: true, key: { ...k, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.' });
+    const warning = writeKeys(data);
+    res.json({ success: true, key: { ...k, keyHash: undefined, key: material.plaintext }, note: 'Copy this key now. It cannot be shown again.', warning });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -205,8 +207,8 @@ router.delete('/api/keys/:id', (req, res) => {
   try {
     const data = req.app.locals.reloadKeys();
     data.keys = data.keys.filter(k => k.id !== req.params.id);
-    writeKeys(data);
-    res.json({ success: true });
+    const warning = writeKeys(data);
+    res.json({ success: true, warning });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

@@ -677,16 +677,27 @@ curl -H "X-API-Key: YOUR_KEY" \
     }
 
     async function loadKeys() {
-      const res = await fetch(DEV_BASE + '/api/keys');
-      const data = await res.json();
-      if (data.catalog && data.catalog.length) featureCatalog = data.catalog;
-      if (data.defaults) catalogDefaults = data.defaults;
       const list = document.getElementById('keys-list');
-      if (!data.keys || !data.keys.length) {
-        list.innerHTML = '<p class="muted-sm" style="padding:8px 0">No API keys yet. Create one for mobile, embed, or a limited feature set.</p>';
+      let res, data;
+      try {
+        res = await fetch(DEV_BASE + '/api/keys');
+        data = await res.json();
+      } catch (e) { data = { error: e.message }; }
+      if (!res || !res.ok) {
+        // Do not pretend there are no keys when the list could not be loaded.
+        list.innerHTML = '<p class="muted-sm" style="padding:8px 0;color:#b91c1c">Could not load API keys: ' + escapeHtml((data && (data.message || data.error)) || ('HTTP ' + (res && res.status))) + '</p>';
         return;
       }
-      list.innerHTML = data.keys.map(k => {
+      if (data.catalog && data.catalog.length) featureCatalog = data.catalog;
+      if (data.defaults) catalogDefaults = data.defaults;
+      const storageNote = data.storage && !data.storage.persisted
+        ? '<p class="muted-sm" style="padding:8px 10px;margin:0 0 8px;border-radius:8px;background:#fef2f2;color:#b91c1c">Keys are not being saved to disk (' + escapeHtml(data.storage.error || 'keys file not writable') + '). New keys work until the server restarts.</p>'
+        : '';
+      if (!data.keys || !data.keys.length) {
+        list.innerHTML = storageNote + '<p class="muted-sm" style="padding:8px 0">No API keys yet. Create one for mobile, embed, or a limited feature set. The map home page works without a key.</p>';
+        return;
+      }
+      list.innerHTML = storageNote + data.keys.map(k => {
         const feats = k.features || [];
         const shown = feats.slice(0, 6);
         const more = feats.length - shown.length;
@@ -904,7 +915,7 @@ curl -H "X-API-Key: YOUR_KEY" \
         document.getElementById('key-delete-btn').style.display = 'inline-flex';
         document.getElementById('key-delete-sep').style.display = 'inline';
         document.getElementById('key-modal-title').textContent = 'Edit API key';
-        toast('Key created — copy it now');
+        toast(data.warning ? 'Key created (not saved to disk) — copy it now' : 'Key created — copy it now');
         loadKeys();
       }
     }

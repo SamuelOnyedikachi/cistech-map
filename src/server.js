@@ -16,7 +16,7 @@ const monitorRoutes = require('./routes/monitor');
 const { attachWebSocketServer } = require('./lib/wsServer');
 
 const { requireAdmin } = require('./lib/adminAuth');
-const { loadKeys } = require('./lib/apiKeys');
+const { loadKeys, storageStatus } = require('./lib/apiKeys');
 
 const app = express();
 const server = http.createServer(app);
@@ -50,6 +50,8 @@ app.use(bodyParser.urlencoded({ extended: true }));
 
 // Admin pages are also reachable as static files; protect them too.
 app.use(['/dev.html', '/monitor.html', '/submissions.html'], requireAdmin);
+// The dev console only works under its own path (its API calls are relative to it).
+app.get('/dev.html', (req, res) => res.redirect(302, '/' + DEV_PATH + '/'));
 
 // Serve static files
 app.use(express.static(path.join(__dirname, '../public')));
@@ -71,6 +73,11 @@ app.locals.reloadStyle = () => {
 
 app.locals.reloadKeys = () => loadKeys();
 loadKeys(); // migrates any plaintext keys to hashes at startup
+{
+  const st = storageStatus();
+  console.log('[keys] ' + loadKeys().keys.length + ' key(s) from ' + st.path + (st.persisted ? '' : ' (NOT WRITABLE: ' + st.error + ')'));
+  console.log('[site] home page API access without a key: ' + (process.env.SITE_CLIENT_ENABLED === 'false' ? 'off' : 'on, tier ' + (process.env.SITE_TIER || 'free')));
+}
 
 // Routes
 // Lightweight request tracking for monitor

@@ -5,3 +5,4 @@ node_modules
 .env.*
 data/share-buckets/*
 !data/share-buckets/.gitkeep
+data/api-keys.json

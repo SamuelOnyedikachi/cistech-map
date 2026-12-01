@@ -870,7 +870,7 @@ router.get('/docs', (req, res) => {
       'GET /embed?api_key=&features=...': 'Embeddable map'
     },
     features_param: 'search,zoom,routes,menu,measure,fullscreen (comma separated). Omit for full UI.',
-    example: 'curl -H "X-API-Key: mahp_live_demo_abc123xyz789" "http://localhost:3847/api/search?q=umuahia"'
+    example: 'curl -H "X-API-Key: YOUR_API_KEY" "http://localhost:3847/api/search?q=umuahia"'
   });
 });
 

@@ -11,27 +11,44 @@
 
   var Mahp = global.Mahp || (global.Mahp = {});
 
-  var DEMO_KEY = 'mahp_live_demo_abc123xyz789';
-
   /**
    * Active client API key from ?api_key= / ?key=.
-   * - Explicit key in URL (even if wrong) is used as-is → server rejects invalid ones.
-   * - No key in URL → free-tier demo key (intentional public default).
+   * - Explicit key in URL (even if wrong or empty) is used as-is → server rejects invalid ones.
+   * - No key in URL → '' and the api_key param is left off our own /api calls. The server
+   *   treats keyless same-origin calls from its own pages as the first-party "site" client
+   *   (SITE_TIER features), so the home map needs no key and no hardcoded demo key.
    */
+  var explicitKey = null;
+  try {
+    var p = new URLSearchParams(global.location.search);
+    var fromUrl = p.get('api_key') != null ? p.get('api_key') : p.get('key');
+    if (fromUrl != null) explicitKey = String(fromUrl).trim();
+  } catch (_) {}
+
   function getApiKey() {
-    try {
-      var p = new URLSearchParams(window.location.search);
-      var fromUrl = p.get('api_key') || p.get('key');
-      if (fromUrl != null) {
-        var trimmed = String(fromUrl).trim();
-        // Empty ?api_key= still counts as "provided" — send empty so server 403s
-        // instead of silently swapping in the demo key.
-        return trimmed;
-      }
-      return DEMO_KEY;
-    } catch (_) {
-      return DEMO_KEY;
-    }
+    return explicitKey != null ? explicitKey : '';
+  }
+
+  function hasExplicitKey() {
+    return explicitKey != null;
+  }
+
+  // Without an explicit key, strip the empty api_key= that call sites append to our own
+  // /api URLs (an explicit empty key must still reach the server and be rejected).
+  if (explicitKey == null && typeof global.fetch === 'function') {
+    var origFetch = global.fetch.bind(global);
+    global.fetch = function (input, init) {
+      try {
+        if (typeof input === 'string' && /[?&]api_key=(&|$)/.test(input)) {
+          var u = new URL(input, global.location.href);
+          if (u.origin === global.location.origin && u.pathname.indexOf('/api/') === 0 && u.searchParams.get('api_key') === '') {
+            u.searchParams.delete('api_key');
+            input = u.pathname + u.search + u.hash;
+          }
+        }
+      } catch (_) {}
+      return origFetch(input, init);
+    };
   }
 
   /** null = unrestricted (no key privileges applied). Array = allow-list. */
@@ -138,8 +155,8 @@
     // poi_markers / labels gated in their load paths when features restricted
   }
 
-  Mahp.DEMO_KEY = DEMO_KEY;
   Mahp.getApiKey = getApiKey;
+  Mahp.hasExplicitKey = hasExplicitKey;
   Mahp.hasFeature = hasFeature;
   Mahp.setEnabledFeatures = setEnabledFeatures;
   Mahp.getEnabledFeatures = getEnabledFeatures;

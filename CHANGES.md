@@ -56,3 +56,24 @@ The tests use a temporary keys file and never touch `data/api-keys.json`. `/api/
 - Search is still a substring match over places.json; a proper index is still needed.
 - WebSocket share-screen auth.
 - Storage is still JSON files, with no database.
+
+
+## v0.0.2: home map without an API key (hotfix)
+
+**Symptom on https://maps.collab.name.ng/:** the home page showed "Invalid API key / Invalid or inactive API key", and the dev console said no API keys had been created.
+
+**Root cause.** v0.0.1 stopped shipping `data/api-keys.json` and bootstraps it on first start, but the front end still sent the hard-coded demo key on every call. When the keys file could not be written (a data volume not writable by the container's `nodejs` user, uid 1001), `loadKeys()` threw on the bootstrap or migration write and silently returned an empty key list. So the demo key did not exist (home page: "Invalid or inactive API key") and the console listed nothing. The console also showed "No API keys yet" for any failed load (for example `/dev.html` opened directly, whose relative API calls 404). Reproduced locally with a read-only data directory.
+
+| Change | Notes |
+|---|---|
+| **Keyless first-party "site" client** | Calls from the map's own pages with no key (`Sec-Fetch-Site: same-origin`, or an Origin/Referer on this host or `SITE_ORIGINS`) are served with `SITE_TIER` features (default free) and a per-IP limit `SITE_RATE_LIMIT` (default 600 per window). Explicit keys, even empty or wrong ones, are validated as before. Calls from other sites or servers without a key still get 401. Premium features (e.g. measure, mark area, share-screen create) return 403 "This feature needs an API key". `SITE_CLIENT_ENABLED=false` turns it off. |
+| **No hard-coded demo key in the front end** | `core/features.js` and `embed.html` send `api_key` only when the page URL has one. `/api/docs` example uses `YOUR_API_KEY`. |
+| **Keys storage never fails silently** | Reads and writes are separate. If the file cannot be written, keys (including newly created ones) are kept in memory, the log says why, `GET /<DEV_PATH>/api/keys` returns `storage: {path, persisted, error}`, and the console shows a red notice. Writes are atomic (temp file + rename, falling back to an in-place write for single-file mounts). A corrupt file is never overwritten. |
+| **Docker volume fix** | New `docker-entrypoint.sh`: starts as root, seeds missing bundled files from `/app/data-seed` into `/app/data`, `chown`s it (and `API_KEYS_PATH`'s folder) to `nodejs`, then runs the server as `nodejs` via su-exec. `.dockerignore` excludes `data/api-keys.json`. |
+| **Dev console** | Shows an error instead of "No API keys yet" when the list fails to load; warns when a key was saved in memory only. `/dev.html` redirects to the dev path. |
+| `DEMO_KEY_ENABLED` | `false` starts a fresh install with no keys at all. |
+| Tests | `test/site.test.js` (6 tests): keyless home calls, gating, rate limit, tier and off switch, fresh install key creation, `DEMO_KEY_ENABLED=false`, unwritable volume. |
+
+**New env vars (all optional):** `SITE_CLIENT_ENABLED`, `SITE_TIER`, `SITE_RATE_LIMIT`, `SITE_ORIGINS`, `DEMO_KEY_ENABLED`.
+
+**Redeploy:** rebuild the image in Coolify (the Dockerfile changed). The existing volume is kept; its ownership is fixed on start. Check the log for `[keys] N key(s) from /app/data/api-keys.json` with no "NOT WRITABLE".

@@ -25,7 +25,10 @@ function previewOf(raw) {
 }
 
 function bootstrapFile() {
-  // Fresh install: only the public demo key, free tier. Real keys are created in the dev console.
+  // Fresh install: only the public demo key, free tier, for backward compatibility with
+  // existing embeds and docs. The map's own home page no longer needs it (see the site
+  // client below). Set DEMO_KEY_ENABLED=false to start with no keys at all.
+  if (process.env.DEMO_KEY_ENABLED === 'false') return { keys: [] };
   const features = getTierFeatures('free');
   return {
     keys: [{
@@ -38,6 +41,11 @@ function bootstrapFile() {
 
 let cache = null;
 let cacheMtime = 0;
+// When the keys file cannot be written (e.g. a data volume owned by root while the
+// container runs as uid 1001) the keys are kept in memory so the service keeps
+// working, and the dev console shows why nothing is being saved.
+let memoryOnly = false;
+const storage = { path: KEYS_PATH, persisted: true, error: null };
 
 function migrate(data) {
   let changed = false;
@@ -54,36 +62,80 @@ function migrate(data) {
   return changed;
 }
 
-function loadKeys() {
+function hint(err) {
+  const code = err && err.code;
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return 'The keys file is not writable by the server user. Make the data volume writable (the Docker image now fixes ownership at start) or set API_KEYS_PATH to a writable file.';
+  }
+  return 'Check API_KEYS_PATH and the data volume.';
+}
+
+/** Write the keys file. Never throws: returns true when saved, false when kept in memory only. */
+function persist(data) {
   try {
-    if (!fs.existsSync(KEYS_PATH)) {
-      const fresh = bootstrapFile();
-      fs.mkdirSync(path.dirname(KEYS_PATH), { recursive: true });
-      fs.writeFileSync(KEYS_PATH, JSON.stringify(fresh, null, 2));
-      console.log('[keys] created ' + KEYS_PATH + ' with the public demo key only');
+    fs.mkdirSync(path.dirname(KEYS_PATH), { recursive: true });
+    const body = JSON.stringify(data, null, 2);
+    const tmp = KEYS_PATH + '.tmp-' + process.pid;
+    try {
+      fs.writeFileSync(tmp, body);
+      fs.renameSync(tmp, KEYS_PATH);
+    } catch (e) {
+      // A single-file bind mount cannot be replaced by rename; write it in place instead.
+      try { fs.unlinkSync(tmp); } catch (_) {}
+      fs.writeFileSync(KEYS_PATH, body);
     }
-    const st = fs.statSync(KEYS_PATH);
-    if (cache && st.mtimeMs === cacheMtime) return cache;
-    const data = JSON.parse(fs.readFileSync(KEYS_PATH, 'utf8'));
-    if (!Array.isArray(data.keys)) data.keys = [];
-    if (migrate(data)) {
-      fs.writeFileSync(KEYS_PATH, JSON.stringify(data, null, 2));
-      console.log('[keys] migrated plaintext API keys to hashes in ' + KEYS_PATH);
-    }
-    cache = data;
     cacheMtime = fs.statSync(KEYS_PATH).mtimeMs;
-    return data;
+    if (memoryOnly) console.log('[keys] keys file is writable again: ' + KEYS_PATH);
+    memoryOnly = false;
+    storage.persisted = true; storage.error = null;
+    return true;
   } catch (e) {
-    console.error('[keys] could not load keys file:', e.message);
-    return { keys: [] };
+    if (!memoryOnly) console.error('[keys] could not write ' + KEYS_PATH + ': ' + e.message + '. ' + hint(e) + ' Keys are kept in memory until this is fixed.');
+    memoryOnly = true;
+    storage.persisted = false; storage.error = e.code ? e.code + ': ' + hint(e) : e.message;
+    return false;
   }
 }
 
+function loadKeys() {
+  if (memoryOnly && cache) return cache;
+  let data;
+  try {
+    if (!fs.existsSync(KEYS_PATH)) {
+      data = bootstrapFile();
+      cache = data;
+      if (persist(data)) console.log('[keys] created ' + KEYS_PATH + (data.keys.length ? ' with the public demo key' : ' (empty)'));
+      return cache;
+    }
+    const st = fs.statSync(KEYS_PATH);
+    if (cache && st.mtimeMs === cacheMtime) return cache;
+    data = JSON.parse(fs.readFileSync(KEYS_PATH, 'utf8'));
+  } catch (e) {
+    console.error('[keys] could not read ' + KEYS_PATH + ': ' + e.message);
+    storage.persisted = false; storage.error = (e.code ? e.code + ': ' : '') + 'could not read the keys file. ' + hint(e);
+    // Keep serving the last good copy; on a first start fall back to the bootstrap keys in memory.
+    if (cache) return cache;
+    memoryOnly = true;
+    cache = bootstrapFile();
+    return cache;
+  }
+  if (!Array.isArray(data.keys)) data.keys = [];
+  cache = data;
+  cacheMtime = fs.statSync(KEYS_PATH).mtimeMs;
+  if (migrate(data) && persist(data)) console.log('[keys] migrated plaintext API keys to hashes in ' + KEYS_PATH);
+  return cache;
+}
+
+/** Saves the keys. Returns { persisted, error } so callers can warn when the file is not writable. */
 function saveKeys(data) {
   migrate(data);
-  fs.writeFileSync(KEYS_PATH, JSON.stringify(data, null, 2));
   cache = data;
-  try { cacheMtime = fs.statSync(KEYS_PATH).mtimeMs; } catch (_) {}
+  const ok = persist(data);
+  return { persisted: ok, error: ok ? null : storage.error };
+}
+
+function storageStatus() {
+  return { path: KEYS_PATH, persisted: storage.persisted, error: storage.error };
 }
 
 /** Creates a new random key; returns { plaintext, record } (record holds only the hash). */
@@ -137,10 +189,59 @@ function findActiveKey(rawKey) {
   }) || null;
 }
 
+// ---- First-party "site" client ----
+// The map's own pages (/, /view-map, /embed) call /api from the same origin. Those calls
+// need no API key: they are treated as an internal "site" client with SITE_TIER features
+// (default free) and a per-IP rate limit. A request counts as first-party when the browser
+// marks it Sec-Fetch-Site: same-origin, or its Origin/Referer host is this server's host
+// or one of SITE_ORIGINS. Any explicit key (even an empty or wrong one) skips this and is
+// validated as before, and premium features stay key-gated.
+// Env: SITE_CLIENT_ENABLED (default true), SITE_TIER (free|pro|enterprise, default free),
+//      SITE_RATE_LIMIT (requests per IP per RATE_LIMIT_WINDOW_SEC, default 600),
+//      SITE_ORIGINS (extra comma-separated hosts, e.g. maps.collab.name.ng,map.collab.name.ng)
+function siteClient() {
+  const tier = isPresetTier(process.env.SITE_TIER) ? process.env.SITE_TIER : 'free';
+  const features = getTierFeatures(tier);
+  return {
+    id: 'site', name: 'Map website (first-party, no key)', tier, features, permissions: features,
+    rateLimit: Number(process.env.SITE_RATE_LIMIT) || 600, allowedOrigins: ['*'], site: true
+  };
+}
+function isPresetTier(t) { return t && t !== 'custom' && !!getTierFeatures(t); }
+
+function hostOf(u) { try { return new URL(u).host.toLowerCase(); } catch (_) { return null; } }
+
+function isFirstParty(req) {
+  if (process.env.SITE_CLIENT_ENABLED === 'false') return false;
+  const sfs = req.headers['sec-fetch-site'];
+  if (sfs === 'same-origin') return true;
+  if (sfs && sfs !== 'none') return false; // cross-site / same-site: a browser told us it is not ours
+  const from = hostOf(req.headers.origin) || hostOf(req.headers.referer);
+  if (!from) return false; // no browser context: server-to-server callers need a key
+  const own = new Set();
+  const h = req.headers.host; if (h) own.add(String(h).toLowerCase());
+  const xf = req.headers['x-forwarded-host']; if (xf) own.add(String(xf).split(',')[0].trim().toLowerCase());
+  for (const o of String(process.env.SITE_ORIGINS || '').split(',')) {
+    const v = o.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+    if (v) own.add(v);
+  }
+  return own.has(from) || own.has(from.split(':')[0]);
+}
+
+/** The site client when this request is a keyless first-party call, else null. */
+function siteClientFor(req) {
+  if (keyWasProvided(req)) return null;
+  return isFirstParty(req) ? siteClient() : null;
+}
+
 /** Resolve the requesting key + its normalized feature list, without side effects. */
 function resolveKeyFeatures(req) {
   const key = keyFromRequest(req);
-  if (!key) return { key: null, features: null, valid: false, tier: null };
+  if (!key) {
+    const site = siteClientFor(req);
+    if (site) return { key: null, features: site.features.slice(), valid: true, tier: site.tier, site: true, keyMeta: { id: site.id, name: site.name, tier: site.tier } };
+    return { key: null, features: null, valid: false, tier: null };
+  }
   const found = findActiveKey(key);
   if (!found) return { key, features: null, valid: false, tier: null };
   const features = normalizeFeatures(found.features || found.permissions || DEFAULT_FEATURES);
@@ -198,6 +299,13 @@ function rateCheck(found, req, res) {
 function validateApiKey(req, res, next) {
   const key = keyFromRequest(req);
   if (!key) {
+    const site = siteClientFor(req);
+    if (site) {
+      if (!rateCheck(site, req, res)) return res.status(429).json({ error: 'Rate limit exceeded' });
+      req.apiKey = site;
+      req.apiKeyFeatures = site.features.slice();
+      return next();
+    }
     return res.status(401).json({
       error: 'API key required',
       message: 'Provide X-API-Key header or api_key query parameter',
@@ -232,12 +340,12 @@ function requireKeyFeature(featureIds) {
   const ids = Array.isArray(featureIds) ? featureIds : [featureIds];
   return (req, res, next) => {
     const key = keyFromRequest(req);
-    if (!key) return next();
+    if (!key && !(req.apiKey && req.apiKey.site)) return next();
     const features = req.apiKeyFeatures || resolveKeyFeatures(req).features || [];
     const ok = features.includes('all') || ids.some(id => features.includes(id));
     if (!ok) {
       return res.status(403).json({
-        error: 'Feature not allowed for this API key',
+        error: req.apiKey && req.apiKey.site ? 'This feature needs an API key' : 'Feature not allowed for this API key',
         feature: ids.length === 1 ? ids[0] : ids
       });
     }
@@ -250,6 +358,9 @@ module.exports = {
   PUBLIC_DEMO_KEY,
   loadKeys,
   saveKeys,
+  storageStatus,
+  isFirstParty,
+  siteClientFor,
   hashKey,
   previewOf,
   newKeyMaterial,

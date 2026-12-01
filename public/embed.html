@@ -40,7 +40,9 @@
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script>
     const params = new URLSearchParams(location.search);
-    const apiKey = params.get('api_key') || params.get('key') || 'mahp_live_demo_abc123xyz789';
+    const explicitKey = params.get('api_key') != null ? params.get('api_key') : params.get('key');
+    // No key in the URL: call our own API keyless; the server serves it as the first-party site client.
+    const keyQ = (sep) => explicitKey != null ? sep + 'api_key=' + encodeURIComponent(explicitKey.trim()) : '';
     // Query ?features= is a soft override; key privileges from server win when present.
     const queryFeatures = (params.get('features') || '').split(',').map(s => s.trim()).filter(Boolean);
     let features = queryFeatures.length ? queryFeatures : ['search', 'zoom', 'geolocate', 'route', 'embed'];
@@ -52,9 +54,9 @@
     const hasDest = !isNaN(destLat) && !isNaN(destLon);
 
     (async () => {
-      const styleRes = await fetch('/api/maplibre-style?api_key=' + encodeURIComponent(apiKey));
+      const styleRes = await fetch('/api/maplibre-style' + keyQ('?'));
       const style = await styleRes.json();
-      const cfgRes = await fetch('/api/config?api_key=' + encodeURIComponent(apiKey));
+      const cfgRes = await fetch('/api/config' + keyQ('?'));
       if (!cfgRes.ok) {
         document.body.innerHTML = '<div style="font-family:system-ui;padding:40px;text-align:center"><h2>Invalid API key</h2><p>This embed is not authorized.</p></div>';
         return;
@@ -98,7 +100,7 @@
           clearTimeout(t);
           t = setTimeout(async () => {
             if (input.value.length < 2) return;
-            const r = await fetch('/api/search?q=' + encodeURIComponent(input.value) + '&api_key=' + encodeURIComponent(apiKey));
+            const r = await fetch('/api/search?q=' + encodeURIComponent(input.value) + keyQ('&'));
             const d = await r.json();
             if (d.results && d.results[0]) {
               map.flyTo({ center: [d.results[0].lon, d.results[0].lat], zoom: 15 });
@@ -131,7 +133,7 @@
           if (btn) btn.textContent = 'Routing…';
           try {
             const url = '/api/route?from_lat=' + fromLat + '&from_lon=' + fromLon +
-              '&to_lat=' + destLat + '&to_lon=' + destLon + '&api_key=' + encodeURIComponent(apiKey);
+              '&to_lat=' + destLat + '&to_lon=' + destLon + keyQ('&');
             const res = await fetch(url);
             const data = await res.json();
             const coords = (data.coordinates || (data.geometry && data.geometry.coordinates)) ||
